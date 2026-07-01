@@ -1,0 +1,212 @@
+## ============================================================================
+## Go Binaries & Build Artifacts
+## ============================================================================
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.so.*
+*.dylib
+*.sym
+
+# Test binary, built with `go test -c`
+*.test
+
+# Output of the go coverage tool, used with and without the -v flag
+*.out
+*.cover
+coverage.txt
+coverage.html
+
+# Go workspace file
+go.work
+
+# Build output
+bin/
+dist/
+build/
+out/
+custom-rate-limiter
+
+## ============================================================================
+## IDE & Editor Files
+## ============================================================================
+# JetBrains IDEs
+.idea/
+.idea_modules/
+*.iml
+*.iws
+*.ipr
+*.orig
+*.rej
+
+# VS Code
+.vscode/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/tasks.json
+*.code-workspace
+
+# Sublime Text
+*.sublime-project
+*.sublime-workspace
+
+# vim, vi, emacs, nano
+*.swp
+*.swo
+*.swn
+*.swo
+*~
+.*.swp
+.*.swo
+.*.swn
+.#*
+*~
+.DS_Store
+
+# Visual Studio Code cache
+.cache/
+
+## ============================================================================
+## OS & System Files
+## ============================================================================
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+.localized
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.windows-build-tools
+
+# Linux
+.directory
+
+## ============================================================================
+## Dependencies & Vendor
+## ============================================================================
+vendor/
+go.sum.tmp
+go.mod.tmp
+
+## ============================================================================
+## Environment & Configuration
+## ============================================================================
+# Environment files
+.env
+.env.local
+.env.*.local
+.env.production
+.env.staging
+.env.development
+
+# Configuration files (local overrides)
+*.config.json
+config.local.yml
+config.local.yaml
+
+## ============================================================================
+## Logs & Runtime
+## ============================================================================
+# Log files
+*.log
+logs/
+log.txt
+*.log.*
+debug.log
+error.log
+access.log
+audit.log
+
+# Runtime data
+pids
+*.pid
+*.seed
+*.pid.lock
+*.sock
+
+## ============================================================================
+## Testing & Coverage
+## ============================================================================
+# Test coverage reports
+*.coverprofile
+coverage/
+*.prof
+cpu.prof
+mem.prof
+trace.out
+
+# Testing artifacts
+test-results/
+test-reports/
+
+## ============================================================================
+## Database & Redis
+## ============================================================================
+# Local database files
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+dump.rdb
+redis.dump
+
+# Database backups
+*.bak
+*.backup
+
+## ============================================================================
+## Temporary Files
+## ============================================================================
+# Temporary files
+*.tmp
+*.temp
+tmp/
+temp/
+.tmp/
+*.pem
+*.key
+
+# OS temp files
+$RECYCLE.BIN/
+.TemporaryItems
+
+## ============================================================================
+## Docker & Containers
+## ============================================================================
+# Docker files (if using containers)
+.dockerignore
+docker-compose.override.yml
+
+## ============================================================================
+## Build Artifacts & Distribution
+## ============================================================================
+dist/
+release/
+*.tar.gz
+*.zip
+
+## ============================================================================
+## Project-Specific
+## ============================================================================
+# API keys and secrets
+*secret*
+*credentials*
+.apikey
+.token
+
+# Downloaded binaries
+bin/
+tools/
+
+# IDE run configurations
+run.xml
