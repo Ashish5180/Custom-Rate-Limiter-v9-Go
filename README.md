@@ -325,11 +325,6 @@ This project is open source and available under the MIT License.
 - [ ] Add comprehensive benchmarks
 - [ ] Implement rate limit headers (RateLimit-Limit, RateLimit-Remaining)
 
----
 
-## 📞 Connect
-
-- GitHub: [@ashishyaduvanshi](https://github.com/ashishyaduvanshi)
-- Built for learning and production use
 
 **#golang #backenddevelopment #ratelimiter #distributedsystems #buildinpublic**
