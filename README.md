@@ -15,6 +15,7 @@ A production-grade **rate limiter** implementation in Go with dual strategies: i
 ✅ **Per-IP Tracking** - Automatically extracts and limits by client IP  
 ✅ **Configurable** - Easy to adjust capacity and refill rates  
 ✅ **429 Response** - Standard HTTP "Too Many Requests" status  
+✅ **Fail Open** - Graceful degradation when Redis is unavailable  
 
 ---
 
@@ -69,14 +70,102 @@ For multi-instance deployments, Redis coordinates rate limits across all instanc
 4. **Shared state** across all server instances
 
 ```
-Instance 1: Request from 192.168.1.1 → Redis INCR → count = 1 ✓
-Instance 2: Request from 192.168.1.1 → Redis INCR → count = 2 ✓
-Instance 3: Request from 192.168.1.1 → Redis INCR → count = 3 ✓
+Instance 1: Request from 192.168.1.1 → Redis INCR → count = 1  ✓
+Instance 2: Request from 192.168.1.1 → Redis INCR → count = 2  ✓
+Instance 3: Request from 192.168.1.1 → Redis INCR → count = 3  ✓
 ...
 Instance N: Request from 192.168.1.1 → Redis INCR → count = 11 ✗ REJECTED
 ```
 
 **Perfect for:** Distributed systems, load-balanced clusters, microservices.
+
+---
+
+## ⚠️ Production Gotcha — The TTL Bug
+
+During development, a critical bug was discovered that silently turns a rate limiter into a **permanent ban system**.
+
+### The Broken Implementation
+
+```
+GET user:ip        → check current count
+if count < limit   → INCR
+if count == 0      → EXPIRE (set TTL)
+```
+
+This looks correct. It is not.
+
+**What actually happens:**
+
+```
+→ 1 second window expires → Redis deletes the key
+→ New request arrives
+→ INCR runs on a non-existent key
+→ Redis creates a FRESH key starting at 1
+→ BUT with no TTL attached ❌
+
+redis-cli TTL user:ip → -1   (no expiry = lives forever)
+```
+
+The counter grows forever. The user is permanently blocked after their first window expires.
+
+### The Fix — Atomic INCR First
+
+```
+INCR user:ip           → atomic increment (always first)
+if count == 1          → EXPIRE user:ip 1 (set TTL only on first request)
+if count > limit       → return 429
+```
+
+`INCR` in Redis is atomic. There is no race condition. TTL is always set on the very first request of every new window — guaranteed.
+
+```go
+count, err := rl.client.Incr(ctx, key).Result()
+if count == 1 {
+    rl.client.Expire(ctx, key, time.Duration(rl.window)*time.Second)
+}
+if count > rl.limit {
+    return false // 429
+}
+return true // 200
+```
+
+**Key insight:** The order of operations matters as much as the operations themselves.
+
+---
+
+## 📊 Benchmarks
+
+Load tested with [k6](https://k6.io/) — 50 virtual users over 10 seconds.
+
+### Redis ON (Rate Limiting Active)
+
+```
+Total Requests:   4,950
+Throughput:       490 req/sec
+Avg Latency:      1.11ms
+p95 Latency:      2.45ms
+Blocked (429):    97.97%
+```
+
+### Redis DOWN (Fail Open)
+
+```
+Total Requests:   2,556
+Throughput:       250 req/sec
+Avg Latency:      97ms
+Blocked:          0.00% ← all requests allowed
+```
+
+**Fail open means your API never goes down just because Redis did.**
+
+The single line that makes this work:
+
+```go
+if err != nil {
+    return true // Redis down? Let the request through
+}
+```
 
 ---
 
@@ -106,23 +195,20 @@ package main
 import (
     "fmt"
     "net/http"
-    
+
     "github.com/ashishyaduvanshi/custom-rate-limiter/limiter"
     "github.com/ashishyaduvanshi/custom-rate-limiter/middleware"
 )
 
 func main() {
-    // Create a token bucket with 20 max tokens, refilling at 10 tokens/second
     tb := limiter.NewTokenBucket(20, 10)
-    
-    // Create a simple handler
+
     helloHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-        fmt.Fprintln(w, "Hello, World! 🌍")
+        fmt.Fprintln(w, "Hello, World!")
     })
-    
-    // Wrap with rate limiting middleware
+
     http.Handle("/", middleware.RateLimiter(tb)(helloHandler))
-    
+
     fmt.Println("Server running on :8080")
     http.ListenAndServe(":8080", nil)
 }
@@ -136,29 +222,25 @@ package main
 import (
     "fmt"
     "net/http"
-    
+
     "github.com/ashishyaduvanshi/custom-rate-limiter/limiter"
     "github.com/ashishyaduvanshi/custom-rate-limiter/middleware"
     "github.com/redis/go-redis/v9"
 )
 
 func main() {
-    // Initialize Redis client
     rdb := redis.NewClient(&redis.Options{
         Addr: "localhost:6379",
     })
-    
-    // Create a Redis limiter: 10 requests per second per IP
+
     rl := limiter.NewRedisLimiter(rdb, 10, 1)
-    
-    // Create a simple handler
+
     helloHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-        fmt.Fprintln(w, "Hello from distributed limiter! 🚀")
+        fmt.Fprintln(w, "Hello from distributed limiter!")
     })
-    
-    // Wrap with Redis rate limiting middleware
+
     http.Handle("/", middleware.RateLimiterRedis(rl)(helloHandler))
-    
+
     fmt.Println("Server running on :8080 (Redis-backed)")
     http.ListenAndServe(":8080", nil)
 }
@@ -168,35 +250,49 @@ func main() {
 
 ## 🧪 Testing
 
-### Test Token Bucket Limiter (Local)
+### Test Token Bucket Limiter
 
 ```bash
-# Start the server with token bucket
-go run main.go  # (modify main.go to use token bucket)
+go run main.go
 
-# In another terminal, make rapid requests
+# In another terminal
 for i in {1..25}; do
   curl -s -o /dev/null -w "%{http_code}\n" http://localhost:8080
 done
-
-# Expected output: 200 for first 20, then 429 for the rest
+# Expected: 200 × 20, then 429 × 5
 ```
 
-### Test Redis Limiter (Distributed)
+### Test Redis Limiter
 
 ```bash
-# Start Redis
 redis-server
-
-# Start the server with Redis limiter
 go run main.go
 
-# Make rapid requests
 for i in {1..15}; do
   curl -s -o /dev/null -w "%{http_code}\n" http://localhost:8080
 done
+# Expected: 200 × 10, then 429 × 5
+```
 
-# Expected output: 200 for first 10, then 429 for the rest
+### Test Refill Behavior
+
+```bash
+# Exhaust bucket
+for i in {1..10}; do curl -s -o /dev/null -w "%{http_code}\n" http://localhost:8080; done
+
+# Wait for window reset
+sleep 1
+
+# Should work again
+for i in {1..5}; do curl -s -o /dev/null -w "%{http_code}\n" http://localhost:8080; done
+# Expected: 200 × 5
+```
+
+### Load Test with k6
+
+```bash
+brew install k6
+k6 run load_test.js
 ```
 
 ---
@@ -206,35 +302,21 @@ done
 ### Token Bucket
 
 ```go
-// Create a new token bucket
 tb := limiter.NewTokenBucket(capacity, refillRate)
-// capacity: maximum tokens allowed (e.g., 20)
-// refillRate: tokens added per second (e.g., 10)
-
-// Check if request is allowed
-allowed := tb.Allow()  // bool
+allowed := tb.Allow() // bool
 ```
 
 ### Redis Limiter
 
 ```go
-// Create a new Redis limiter
 rl := limiter.NewRedisLimiter(client, limit, window)
-// client: *redis.Client connected to your Redis instance
-// limit: max requests allowed in the window (e.g., 10)
-// window: time window in seconds (e.g., 1 for 1 second)
-
-// Check if request is allowed
-allowed := rl.Allow(ctx, ip)  // bool
+allowed := rl.Allow(ctx, ip) // bool
 ```
 
 ### Middleware
 
 ```go
-// Token Bucket Middleware
 handler := middleware.RateLimiter(tb)(nextHandler)
-
-// Redis Middleware
 handler := middleware.RateLimiterRedis(rl)(nextHandler)
 ```
 
@@ -242,94 +324,79 @@ handler := middleware.RateLimiterRedis(rl)(nextHandler)
 
 ## 🛠️ Architecture Deep Dive
 
-### Token Bucket Implementation
+### Token Bucket
 
-- **Thread-safe**: Uses `sync.Mutex` to prevent race conditions
+- **Thread-safe**: `sync.Mutex` prevents race conditions
 - **Automatic refill**: Calculates elapsed time since last refill
 - **Capacity capping**: Prevents token overflow
-- **O(1) complexity**: Constant-time Allow() operations
+- **O(1) complexity**: Constant-time `Allow()` operations
 
 **Trade-offs:**
-- ✅ No external dependencies
-- ✅ Minimal latency
-- ❌ Not suitable for distributed systems
-- ❌ Tokens lost on server restart
 
-### Redis Limiter Implementation
+| | |
+|---|---|
+| ✅ No external dependencies | ❌ Not suitable for distributed systems |
+| ✅ Minimal latency (sub-ms) | ❌ State lost on server restart |
+
+### Redis Limiter
 
 - **Distributed**: Centralized state via Redis
-- **Atomic operations**: Uses `INCR` for thread-safe counting
-- **Auto-expiry**: TTL-based key expiration
-- **Per-IP tracking**: Automatic IP extraction from HTTP requests
+- **Atomic operations**: `INCR` is race-condition-proof
+- **Auto-expiry**: TTL-based window reset
+- **Fail open**: Graceful degradation when Redis is unavailable
 
 **Trade-offs:**
-- ✅ Works across multiple instances
-- ✅ Persistent state
-- ✅ Easy scaling
-- ❌ Requires Redis dependency
-- ❌ Slightly higher latency
+
+| | |
+|---|---|
+| ✅ Works across multiple instances | ❌ Requires Redis dependency |
+| ✅ Persistent state | ❌ Slightly higher latency |
+| ✅ Horizontally scalable | ❌ Network round-trip per request |
 
 ---
 
-## 🎓 Learning Highlights
+## 🎓 Key Learnings
 
-This project demonstrates:
-
-- 🔐 **Concurrency Primitives**: sync.Mutex usage in Go
+- 🔐 **Concurrency Primitives**: `sync.Mutex` usage in Go
 - ⏱️ **Time-based Calculations**: Elapsed time tracking and refill logic
 - 🏗️ **Design Patterns**: Middleware pattern, factory pattern
 - 📡 **Distributed Systems**: Redis integration for shared state
-- 🧪 **Clean Code**: Well-structured packages and clear interfaces
-- 🚀 **Performance**: O(1) operations, minimal allocations
+- 🐛 **Production Bugs**: TTL race condition discovery and fix
+- 🛡️ **Resilience**: Fail open design for graceful degradation
+- 🚀 **Performance**: O(1) operations, 490 req/sec, 1.11ms latency
 
 ---
 
 ## 📦 Dependencies
 
-**Core:**
-- Go 1.18+
+**Core:** Go 1.18+ (zero dependencies for Token Bucket)
 
-**Optional (Redis mode):**
-- `github.com/redis/go-redis/v9` - Redis Go client
-
-Install with:
+**Redis mode:**
 ```bash
 go get github.com/redis/go-redis/v9
 ```
 
 ---
 
-## 🤝 Contributing
+## 🎬 What's Next?
 
-Contributions welcome! Feel free to:
-
-- Report bugs and issues
-- Suggest improvements
-- Submit pull requests
-- Share your use cases
+- [ ] Sliding window algorithm
+- [ ] Rate limit response headers (`RateLimit-Limit`, `RateLimit-Remaining`)
+- [ ] Prometheus metrics endpoint
+- [ ] CLI tool for load testing
+- [ ] Per-route rate limiting
+- [ ] Token Bucket with Redis persistence
 
 ---
 
 ## 📄 License
 
-This project is open source and available under the MIT License.
-
----
-
-## 🎬 What's Next?
-
-- [ ] Add persistence layer (database storage)
-- [ ] Implement sliding window algorithm
-- [ ] Add metrics and observability
-- [ ] Create CLI tool for testing
-- [ ] Add comprehensive benchmarks
-- [ ] Implement rate limit headers (RateLimit-Limit, RateLimit-Remaining)
+MIT License — open source and free to use.
 
 ---
 
 ## 📞 Connect
 
 - GitHub: [@ashishyaduvanshi](https://github.com/ashishyaduvanshi)
-- Built for learning and production use
 
 **#golang #backenddevelopment #ratelimiter #distributedsystems #buildinpublic**
